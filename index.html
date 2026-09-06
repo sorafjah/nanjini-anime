@@ -44,10 +44,11 @@
   .canvas-wrap{ width:100%; }
   .canvas-wrap canvas{ width:100%; height:auto; background:#eef5fb; border-radius:18px; display:block; margin:0 auto; touch-action:manipulation; box-shadow:0 6px 20px rgba(46,90,140,.16); }
 
-  .controls{ display:flex; align-items:center; gap:12px; max-width:900px; margin:14px auto 4px; }
-  .playbtn{ width:40px; height:40px; border-radius:50%; background:#dceefc; color:var(--primary-dark); font-size:14px; border:none; flex:0 0 auto; }
+  .controls{ display:flex; align-items:center; gap:10px; max-width:900px; margin:14px auto 4px; }
+  .playbtn{ width:44px; height:44px; min-width:44px; border-radius:50%; background:#dceefc; color:var(--primary-dark); font-size:16px; border:none; flex:0 0 auto; display:flex; align-items:center; justify-content:center; }
   .playbtn:active{ background:#c8e4f9; }
-  .range{ flex:1; height:40px; -webkit-appearance:none; appearance:none; background:transparent; touch-action:pan-x; }
+  .playbtn.active{ background:var(--primary); color:#fff; }
+  .range{ flex:1; height:44px; -webkit-appearance:none; appearance:none; background:transparent; touch-action:pan-x; }
   .range::-webkit-slider-runnable-track{ height:8px; border-radius:8px; background:#dceefc; }
   .range::-webkit-slider-thumb{ -webkit-appearance:none; width:26px; height:26px; margin-top:-9px; border-radius:50%; background:#dceefc; border:3px solid var(--primary); box-shadow:0 1px 4px rgba(0,0,0,.2); }
   .range::-moz-range-track{ height:8px; border-radius:8px; background:#dceefc; }
@@ -82,8 +83,9 @@
       <div class="canvas-wrap">
         <canvas id="anim-canvas" width="560" height="170"></canvas>
         <div class="controls">
-          <button class="playbtn" id="anim-play">▶</button>
+          <button class="playbtn" id="anim-back">◁</button>
           <input type="range" id="anim-scrub" class="range" min="0" max="1000" value="0">
+          <button class="playbtn" id="anim-fwd">▷</button>
         </div>
       </div>
     </div>
@@ -128,14 +130,17 @@ const animEdit = {
   walk:10,
   ride:20,
 };
-const animRun = { playing:false, total:0, durSec:6, progress:0, lastTs:null, spec:null };
+/* progress は常に「timeline上での 0=はじまり地点 〜 1=おわり地点」を表す。
+   dirは進行方向(+1 = すすむ / -1 = もどる)を表すだけで、
+   どちら向きに再生していても progress は同じ意味で使う。 */
+const animRun = { playing:false, total:0, durSec:6, progress:0, dir:1, lastTs:null, spec:null };
 let animId=null;
-let pendingPlayTimeout=null;
+const EDGE_EPS = 0.001; // 浮動小数点の誤差を吸収するための あそび
 
 function stopAnimAll(){
   animRun.playing=false; animRun.lastTs=null;
   if(animId){ cancelAnimationFrame(animId); animId=null; }
-  if(pendingPlayTimeout){ clearTimeout(pendingPlayTimeout); pendingPlayTimeout=null; }
+  updatePlayButtons();
 }
 
 /* いまの animEdit から、アニメ用の segs(区間)を組み立てる。
@@ -254,7 +259,7 @@ function bindDirRow(){
 }
 
 /* ============================================================
-   さいせい せいぎょ
+   さいせい せいぎょ(◁ もどる / ▷ すすむ の2ボタン方式)
 ============================================================ */
 function setupAnimPlayback(){
   stopAnimAll();
@@ -263,54 +268,84 @@ function setupAnimPlayback(){
   const total = spec.segs.reduce((a,s)=>a+s.dur,0);
   animRun.total=total;
   animRun.durSec=Math.max(5, Math.min(10, total*0.4));
-  animRun.progress=0; animRun.playing=false; animRun.lastTs=null;
+  animRun.progress = spec.reverse ? 1 : 0;
+  animRun.playing=false; animRun.lastTs=null; animRun.dir=1;
 
   const scrub=document.getElementById("anim-scrub");
   scrub.value = spec.reverse ? 1000 : 0;
   scrub.oninput=(e)=>{
-    if(pendingPlayTimeout){ clearTimeout(pendingPlayTimeout); pendingPlayTimeout=null; }
     stopAnimPlaying();
     const v=parseInt(e.target.value)/1000;
-    animRun.progress = spec.reverse ? (1-v) : v;
+    animRun.progress = v;
     renderAnimFrame();
   };
-  const playBtn=document.getElementById("anim-play");
-  playBtn.onclick = toggleAnimPlay;
-  playBtn.textContent="▶";
+
+  const fwdBtn=document.getElementById("anim-fwd");
+  const backBtn=document.getElementById("anim-back");
+  fwdBtn.onclick = ()=> togglePlayDir(1);
+  backBtn.onclick = ()=> togglePlayDir(-1);
+  updatePlayButtons();
   renderAnimFrame();
 }
-function toggleAnimPlay(){
-  if(pendingPlayTimeout){ clearTimeout(pendingPlayTimeout); pendingPlayTimeout=null; }
-  if(animRun.playing) stopAnimPlaying(); else startAnimPlaying();
+
+/* おなじ向きのボタンをもう一度おしたら 止める。
+   ちがう向きのボタンをおしたら、その場で向きを切り替えて 再生する。
+   はしっこ(0または1)に着いた状態で おなじ向きのボタンを おしたときは、
+   さいしょから その向きに 再生しなおす。 */
+function togglePlayDir(dir){
+  const atEnd = animRun.progress >= 1-EDGE_EPS;
+  const atStart = animRun.progress <= EDGE_EPS;
+
+  if(animRun.playing && animRun.dir===dir){
+    stopAnimPlaying();
+    return;
+  }
+  if(dir===1 && atEnd){
+    animRun.progress=0;
+    const scrub=document.getElementById("anim-scrub"); if(scrub) scrub.value=0;
+    renderAnimFrame();
+  }
+  if(dir===-1 && atStart){
+    animRun.progress=1;
+    const scrub=document.getElementById("anim-scrub"); if(scrub) scrub.value=1000;
+    renderAnimFrame();
+  }
+  startAnimPlaying(dir);
 }
 function stopAnimPlaying(){
   animRun.playing=false;
-  const btn=document.getElementById("anim-play"); if(btn) btn.textContent="▶";
   if(animId){ cancelAnimationFrame(animId); animId=null; }
+  updatePlayButtons();
 }
-function startAnimPlaying(){
-  const spec=animRun.spec;
-  if(animRun.progress>=1){
-    animRun.progress=0;
-    const scrub=document.getElementById("anim-scrub"); if(scrub) scrub.value = spec.reverse ? 1000 : 0;
-    renderAnimFrame();
-  }
+function startAnimPlaying(dir){
+  animRun.dir=dir;
   animRun.playing=true; animRun.lastTs=null;
-  const btn=document.getElementById("anim-play"); if(btn) btn.textContent="❚❚";
+  updatePlayButtons();
   animId=requestAnimationFrame(animStep);
+}
+function updatePlayButtons(){
+  const fwdBtn=document.getElementById("anim-fwd");
+  const backBtn=document.getElementById("anim-back");
+  if(!fwdBtn || !backBtn) return;
+  const fwdOn = animRun.playing && animRun.dir===1;
+  const backOn = animRun.playing && animRun.dir===-1;
+  fwdBtn.classList.toggle("active", fwdOn);
+  backBtn.classList.toggle("active", backOn);
+  fwdBtn.textContent = fwdOn ? "❚❚" : "▷";
+  backBtn.textContent = backOn ? "❚❚" : "◁";
 }
 function animStep(ts){
   if(!animRun.playing) return;
   if(animRun.lastTs===null) animRun.lastTs=ts;
   const dt=(ts-animRun.lastTs)/1000; animRun.lastTs=ts;
-  animRun.progress += dt/animRun.durSec;
-  if(animRun.progress>=1){
-    animRun.progress=1; animRun.playing=false;
-    const btn=document.getElementById("anim-play"); if(btn) btn.textContent="▶";
-  }
+  animRun.progress += (dt/animRun.durSec) * animRun.dir;
+  /* すすんでいる向きの はしっこだけを 見る。
+     りょうほう見ると、はじまり地点で ▷ をおしたとき
+     1フレームめ(dt=0)で すぐ止まってしまう。 */
+  if(animRun.dir>0 && animRun.progress>=1-EDGE_EPS){ animRun.progress=1; stopAnimPlaying(); }
+  else if(animRun.dir<0 && animRun.progress<=EDGE_EPS){ animRun.progress=0; stopAnimPlaying(); }
   const scrub=document.getElementById("anim-scrub");
-  const spec=animRun.spec;
-  if(scrub) scrub.value=Math.round((spec.reverse ? 1-animRun.progress : animRun.progress)*1000);
+  if(scrub) scrub.value=Math.round(animRun.progress*1000);
   renderAnimFrame();
   if(animRun.playing) animId=requestAnimationFrame(animStep);
   else animId=null;
@@ -319,10 +354,10 @@ function animStep(ts){
 function renderAnimFrame(){
   const spec=animRun.spec;
   if(!spec) return;
-  const effP = spec.reverse ? (1-animRun.progress) : animRun.progress;
-  const curMin = spec.start + animRun.total*effP;
-  const hidePerson = !spec.reverse && animRun.progress<=0;
-  drawScene(spec, curMin, effP, true, hidePerson);
+  const p=animRun.progress;
+  const curMin = spec.start + animRun.total*p;
+  const hidePerson = (p<=0);
+  drawScene(spec, curMin, p, true, hidePerson);
 }
 
 /* ============================================================
